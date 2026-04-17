@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/gorilla/mux"
 
@@ -20,10 +21,49 @@ func NewTaskHandler(usecase taskusecase.Usecase) *TaskHandler {
 	return &TaskHandler{usecase: usecase}
 }
 
+// Request/Response DTOs
+type createTaskRequest struct {
+	Title       string                 `json:"title"`
+	Description string                 `json:"description"`
+	Status      taskdomain.Status      `json:"status"`
+	DueDate     *time.Time             `json:"due_date,omitempty"`
+	Recurrence  *taskdomain.Recurrence `json:"recurrence,omitempty"`
+}
+
+type updateTaskRequest struct {
+	Title       string            `json:"title"`
+	Description string            `json:"description"`
+	Status      taskdomain.Status `json:"status"`
+	DueDate     *time.Time        `json:"due_date,omitempty"`
+}
+
+type taskResponse struct {
+	ID           int64                  `json:"id"`
+	Title        string                 `json:"title"`
+	Description  string                 `json:"description"`
+	Status       taskdomain.Status      `json:"status"`
+	CreatedAt    time.Time              `json:"created_at"`
+	UpdatedAt    time.Time              `json:"updated_at"`
+	DueDate      *time.Time             `json:"due_date,omitempty"`
+	Recurrence   *taskdomain.Recurrence `json:"recurrence,omitempty"`
+	ParentTaskID *int64                 `json:"parent_task_id,omitempty"`
+	IsTemplate   bool                   `json:"is_template,omitempty"`
+}
+
+// Handlers
 func (h *TaskHandler) Create(w http.ResponseWriter, r *http.Request) {
-	var req taskMutationDTO
+	var req createTaskRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+
+	// Валидация статуса
+	if req.Status == "" {
+		req.Status = taskdomain.StatusNew
+	}
+	if !req.Status.Valid() {
+		writeError(w, http.StatusBadRequest, errors.New("invalid status"))
 		return
 	}
 
@@ -31,13 +71,20 @@ func (h *TaskHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Title:       req.Title,
 		Description: req.Description,
 		Status:      req.Status,
+		DueDate:     req.DueDate,
+		Recurrence:  req.Recurrence,
 	})
 	if err != nil {
 		writeUsecaseError(w, err)
 		return
 	}
 
-	writeJSON(w, http.StatusCreated, newTaskDTO(created))
+	// Возвращаем массив созданных задач
+	response := make([]taskResponse, len(created))
+	for i := range created {
+		response[i] = toTaskResponse(&created[i])
+	}
+	writeJSON(w, http.StatusCreated, response)
 }
 
 func (h *TaskHandler) GetByID(w http.ResponseWriter, r *http.Request) {
@@ -53,7 +100,7 @@ func (h *TaskHandler) GetByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, newTaskDTO(task))
+	writeJSON(w, http.StatusOK, toTaskResponse(task))
 }
 
 func (h *TaskHandler) Update(w http.ResponseWriter, r *http.Request) {
@@ -63,9 +110,19 @@ func (h *TaskHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req taskMutationDTO
+	var req updateTaskRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+
+	// Валидация
+	if req.Title == "" {
+		writeError(w, http.StatusBadRequest, errors.New("title is required"))
+		return
+	}
+	if !req.Status.Valid() {
+		writeError(w, http.StatusBadRequest, errors.New("invalid status"))
 		return
 	}
 
@@ -73,13 +130,14 @@ func (h *TaskHandler) Update(w http.ResponseWriter, r *http.Request) {
 		Title:       req.Title,
 		Description: req.Description,
 		Status:      req.Status,
+		DueDate:     req.DueDate,
 	})
 	if err != nil {
 		writeUsecaseError(w, err)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, newTaskDTO(updated))
+	writeJSON(w, http.StatusOK, toTaskResponse(updated))
 }
 
 func (h *TaskHandler) Delete(w http.ResponseWriter, r *http.Request) {
@@ -104,12 +162,27 @@ func (h *TaskHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	response := make([]taskDTO, 0, len(tasks))
+	response := make([]taskResponse, 0, len(tasks))
 	for i := range tasks {
-		response = append(response, newTaskDTO(&tasks[i]))
+		response = append(response, toTaskResponse(&tasks[i]))
 	}
-
 	writeJSON(w, http.StatusOK, response)
+}
+
+// Helper functions
+func toTaskResponse(task *taskdomain.Task) taskResponse {
+	return taskResponse{
+		ID:           task.ID,
+		Title:        task.Title,
+		Description:  task.Description,
+		Status:       task.Status,
+		CreatedAt:    task.CreatedAt,
+		UpdatedAt:    task.UpdatedAt,
+		DueDate:      task.DueDate,
+		Recurrence:   task.Recurrence,
+		ParentTaskID: task.ParentTaskID,
+		IsTemplate:   task.IsTemplate,
+	}
 }
 
 func getIDFromRequest(r *http.Request) (int64, error) {
@@ -117,28 +190,20 @@ func getIDFromRequest(r *http.Request) (int64, error) {
 	if rawID == "" {
 		return 0, errors.New("missing task id")
 	}
-
 	id, err := strconv.ParseInt(rawID, 10, 64)
 	if err != nil {
 		return 0, errors.New("invalid task id")
 	}
-
 	if id <= 0 {
-		return 0, errors.New("invalid task id")
+		return 0, errors.New("task id must be positive")
 	}
-
 	return id, nil
 }
 
 func decodeJSON(r *http.Request, dst any) error {
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
-
-	if err := decoder.Decode(dst); err != nil {
-		return err
-	}
-
-	return nil
+	return decoder.Decode(dst)
 }
 
 func writeUsecaseError(w http.ResponseWriter, err error) {
@@ -146,6 +211,8 @@ func writeUsecaseError(w http.ResponseWriter, err error) {
 	case errors.Is(err, taskdomain.ErrNotFound):
 		writeError(w, http.StatusNotFound, err)
 	case errors.Is(err, taskusecase.ErrInvalidInput):
+		writeError(w, http.StatusBadRequest, err)
+	case errors.Is(err, taskusecase.ErrInvalidRecurrence):
 		writeError(w, http.StatusBadRequest, err)
 	default:
 		writeError(w, http.StatusInternalServerError, err)
@@ -161,6 +228,5 @@ func writeError(w http.ResponseWriter, status int, err error) {
 func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-
 	_ = json.NewEncoder(w).Encode(payload)
 }

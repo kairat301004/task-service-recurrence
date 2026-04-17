@@ -1,1 +1,22 @@
 .ruby-lsp
+.idea/
+
+# Binaries
+/bin/
+/dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+/tmp/
+
+# Go workspace
+go.work
+go.work.sum
+
+# Docker
+*.log
+.env
+.env.local
