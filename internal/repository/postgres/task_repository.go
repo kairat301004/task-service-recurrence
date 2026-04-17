@@ -158,7 +158,7 @@ func scanTask(scanner interface {
 		&task.CreatedAt,
 		&task.UpdatedAt,
 		&dueDate,
-		&recurrence, // Это должно работать теперь
+		&recurrence,
 		&parentTaskID,
 		&isTemplate,
 	)
